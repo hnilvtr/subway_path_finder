@@ -1,0 +1,96 @@
+{
+  "station_code": "SAMPLE_L1",
+  "station_name": "샘플역 (1호선, 환승 없음)",
+  "line": "LINE1",
+  "parent_station_code": "SAMPLE",
+  "segment": "LINE1",
+  "nodes": [
+    {
+      "id": "SAMPLE_EXIT_1",
+      "name": "1번 출입구",
+      "floor": "G1",
+      "type": "EXIT",
+      "lat": null,
+      "lng": null
+    },
+    {
+      "id": "SAMPLE_CONCOURSE_B1",
+      "name": "대합실",
+      "floor": "B1",
+      "type": "CONCOURSE",
+      "lat": null,
+      "lng": null
+    },
+    {
+      "id": "SAMPLE_EV_B1",
+      "name": "승강장 엘리베이터",
+      "floor": "B1",
+      "type": "ELEVATOR",
+      "lat": null,
+      "lng": null
+    },
+    {
+      "id": "SAMPLE_EV_B2",
+      "name": "승강장 엘리베이터",
+      "floor": "B2",
+      "type": "ELEVATOR",
+      "lat": null,
+      "lng": null
+    },
+    {
+      "id": "SAMPLE_PLATFORM",
+      "name": "승강장",
+      "floor": "B2",
+      "type": "PLATFORM",
+      "lat": null,
+      "lng": null
+    }
+  ],
+  "edges": [
+    {
+      "id": "SAMPLE_WALK_EXIT_CONCOURSE",
+      "source": "SAMPLE_EXIT_1",
+      "target": "SAMPLE_CONCOURSE_B1",
+      "mode": "WALK",
+      "facility_id": null,
+      "instruction": "대합실로 이동",
+      "confidence": "CONFIRMED",
+      "provenance_source": "STATION_ACCESS_MAP"
+    },
+    {
+      "id": "SAMPLE_WALK_CONCOURSE_EV",
+      "source": "SAMPLE_CONCOURSE_B1",
+      "target": "SAMPLE_EV_B1",
+      "mode": "WALK",
+      "facility_id": null,
+      "instruction": "엘리베이터로 이동",
+      "confidence": "CONFIRMED",
+      "provenance_source": "STATION_ACCESS_MAP"
+    },
+    {
+      "id": "SAMPLE_EV_DOWN",
+      "source": "SAMPLE_EV_B1",
+      "target": "SAMPLE_EV_B2",
+      "mode": "ELEVATOR",
+      "facility_id": "9000001",
+      "instruction": "엘리베이터를 이용해 지하 2층으로 이동",
+      "confidence": "CONFIRMED",
+      "provenance_source": "STATION_ACCESS_MAP",
+      "facility_status": "운행중",
+      "status_updated_at": "2026-08-16T19:36:19"
+    },
+    {
+      "id": "SAMPLE_WALK_EV_PLATFORM",
+      "source": "SAMPLE_EV_B2",
+      "target": "SAMPLE_PLATFORM",
+      "mode": "WALK",
+      "facility_id": null,
+      "instruction": "승강장으로 이동",
+      "confidence": "CONFIRMED",
+      "provenance_source": "STATION_ACCESS_MAP"
+    }
+  ],
+  "notes": [
+    "환승역이 아니므로 세그먼트 파일이 하나뿐이며, 병합 없이도 동일하게 동작해야 한다."
+  ]
+}
