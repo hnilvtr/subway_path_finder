@@ -78,7 +78,7 @@ def test_merge_raises_when_transfer_trunk_file_is_missing():
     suinbundang_path = MORAN_DIR / "moran_suinbundang_graph.json"
 
     # 환승간선 파일 없이 노선 파일만 넘기면, interface가 참조하는
-    # 환승통로 노드가 없으므로 병합이 실패해야 한다.
+    # 환승통로 노드가 없으므로 기본(validate_interfaces=True)으로는 병합이 실패해야 한다.
     with pytest.raises(GraphMergeError):
         build_station_graph([line8_path, suinbundang_path])
 
@@ -86,3 +86,50 @@ def test_merge_raises_when_transfer_trunk_file_is_missing():
 def test_merge_raises_for_unknown_parent_station_code():
     with pytest.raises(GraphMergeError):
         build_station_graph_from_directory(DATA_DIR, "NOT_A_REAL_STATION")
+
+
+def test_find_station_segment_files_can_exclude_transfer_trunk():
+    paths = find_station_segment_files(DATA_DIR, "MOR", include_transfer_trunk=False)
+
+    names = {path.name for path in paths}
+    assert names == {
+        "moran_line8_graph.json",
+        "moran_suinbundang_graph.json",
+    }
+
+
+def test_build_station_graph_from_directory_without_transfer_trunk_merges_both_lines():
+    graph = build_station_graph_from_directory(
+        DATA_DIR,
+        "MOR",
+        include_transfer_trunk=False,
+    )
+
+    # 환승간선 파일 없이도 두 노선의 노드가 모두 하나의 그래프에 담겨야 한다.
+    assert "MOR_L8_CONCOURSE_B1" in graph
+    assert "MOR_SB_CONCOURSE_B1" in graph
+    assert "MOR_L8_PLATFORM_SUJIN" in graph
+    assert "MOR_SB_PLATFORM_YATAP" in graph
+
+    # 환승간선 파일의 노드는 애초에 병합 대상이 아니므로 존재하지 않는다.
+    assert "MOR_TRANSFER_PASSAGE_B1" not in graph
+
+    # 환승간선이 없으므로 두 노선을 잇는 edge도 없다(환승 경로 탐색 불가).
+    assert not graph.has_edge("MOR_L8_CONCOURSE_B1", "MOR_SB_CONCOURSE_B1")
+    assert not any(
+        target.startswith("MOR_SB_") for target in graph.successors("MOR_L8_CONCOURSE_B1")
+    )
+
+
+def test_build_station_graph_without_transfer_trunk_file_does_not_need_validate_interfaces_flag():
+    line8_path = MORAN_DIR / "moran_line8_graph.json"
+    suinbundang_path = MORAN_DIR / "moran_suinbundang_graph.json"
+
+    # validate_interfaces=False를 명시하면 환승간선 파일이 없어도 병합이 성공해야 한다.
+    graph = build_station_graph(
+        [line8_path, suinbundang_path],
+        validate_interfaces=False,
+    )
+
+    assert "MOR_L8_CONCOURSE_B1" in graph
+    assert "MOR_SB_CONCOURSE_B1" in graph

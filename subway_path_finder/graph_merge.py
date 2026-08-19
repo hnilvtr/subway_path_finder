@@ -64,9 +64,15 @@ def load_segments(paths: Iterable[str | Path]) -> list[StationSegment]:
     return [load_segment(path) for path in paths]
 
 
+def _is_transfer_trunk_segment(data: dict) -> bool:
+    return data.get("line") == "TRANSFER_TRUNK" or data.get("segment") == "TRANSFER_TRUNK"
+
+
 def find_station_segment_files(
     data_dir: str | Path,
     parent_station_code: str,
+    *,
+    include_transfer_trunk: bool = True,
 ) -> list[Path]:
     """
     data_dir 아래의 모든 *.json 파일 중 parent_station_code가 일치하는
@@ -77,6 +83,9 @@ def find_station_segment_files(
 
     즉 이 함수 하나로 환승역/비환승역 구분 없이 특정 역(parent_station_code)에
     필요한 모든 세그먼트 파일을 동일한 방식으로 찾을 수 있다.
+
+    include_transfer_trunk=False로 호출하면 환승간선(TRANSFER_TRUNK) 세그먼트
+    파일은 제외하고 노선별 파일만 반환한다.
     """
 
     data_dir = Path(data_dir)
@@ -89,8 +98,13 @@ def find_station_segment_files(
         except (json.JSONDecodeError, OSError):
             continue
 
-        if data.get("parent_station_code") == parent_station_code:
-            matches.append(path)
+        if data.get("parent_station_code") != parent_station_code:
+            continue
+
+        if not include_transfer_trunk and _is_transfer_trunk_segment(data):
+            continue
+
+        matches.append(path)
 
     return matches
 
@@ -187,7 +201,12 @@ def _merge_edges(segments: list[StationSegment], graph: nx.DiGraph) -> None:
             edge_owner[key] = segment
 
 
-def _validate_interfaces(segments: list[StationSegment], graph: nx.DiGraph) -> None:
+def _validate_interfaces(
+    segments: list[StationSegment],
+    graph: nx.DiGraph,
+    *,
+    validate_connects_to_node: bool = True,
+) -> None:
     for segment in segments:
         for interface in segment.interfaces:
             node_id = interface.get("node_id")
@@ -199,6 +218,12 @@ def _validate_interfaces(segments: list[StationSegment], graph: nx.DiGraph) -> N
                     "병합된 그래프에 없습니다."
                 )
 
+            if not validate_connects_to_node:
+                # 환승간선 세그먼트를 의도적으로 제외한 병합에서는
+                # interface가 가리키는 상대 노드(환승간선 쪽)가 그래프에
+                # 없는 것이 정상이므로 이 검사를 건너뛴다.
+                continue
+
             if connects_to_node and connects_to_node not in graph:
                 connects_to_file = interface.get("connects_to_file", "알 수 없는 파일")
                 raise GraphMergeError(
@@ -208,13 +233,22 @@ def _validate_interfaces(segments: list[StationSegment], graph: nx.DiGraph) -> N
                 )
 
 
-def merge_station_segments(segments: list[StationSegment]) -> nx.DiGraph:
+def merge_station_segments(
+    segments: list[StationSegment],
+    *,
+    validate_interfaces: bool = True,
+) -> nx.DiGraph:
     """
     같은 역(parent_station_code)에 속한 세그먼트들을 하나의 nx.DiGraph로 병합한다.
 
-    - 환승역: 노선별 세그먼트 + 환승간선 세그먼트를 모두 넘기면
+    - 환승역 + 환승간선 포함: 노선별 세그먼트 + 환승간선 세그먼트를 모두 넘기면
       경계 노드(external=true)를 기준으로 하나의 그래프로 합쳐져
       노선 간 환승 경로까지 탐색할 수 있다.
+    - 환승역 + 환승간선 미포함: 노선별 세그먼트만 넘기면 각 노선의 노드/edge를
+      하나의 그래프에 모으기만 하고, 두 노선을 잇는 환승 경로는 만들어지지 않는다
+      (환승간선 파일이 없으므로 물리적으로 연결할 방법이 없다).
+      이때 노선 파일의 interfaces가 가리키는 환승간선 쪽 노드는 그래프에
+      없는 것이 정상이므로 validate_interfaces=False로 호출해 그 검증을 끈다.
     - 비환승역: 세그먼트가 하나뿐이므로 사실상 원본 그래프를 그대로 반환한다.
 
     세그먼트 목록의 순서와 무관하게 동일한 결과를 만든다.
@@ -245,41 +279,65 @@ def merge_station_segments(segments: list[StationSegment]) -> nx.DiGraph:
 
     _merge_nodes(segments, graph)
     _merge_edges(segments, graph)
-    _validate_interfaces(segments, graph)
+    _validate_interfaces(
+        segments,
+        graph,
+        validate_connects_to_node=validate_interfaces,
+    )
 
     return graph
 
 
-def build_station_graph(paths: Iterable[str | Path]) -> nx.DiGraph:
+def build_station_graph(
+    paths: Iterable[str | Path],
+    *,
+    validate_interfaces: bool = True,
+) -> nx.DiGraph:
     """
     역 그래프 json 파일 경로들을 받아 병합된 하나의 그래프를 만든다.
 
-    환승역이면 노선별 파일 + 환승간선 파일 경로를 모두 전달하고,
+    환승역이고 환승 경로까지 필요하면 노선별 파일 + 환승간선 파일 경로를 모두 전달하고,
+    환승간선 없이 노선별 파일만 병합하려면 validate_interfaces=False와 함께
+    노선별 파일 경로만 전달하면 된다.
     비환승역이면 해당 역의 단일 파일 경로만 전달하면 된다.
     """
 
     segments = load_segments(paths)
-    return merge_station_segments(segments)
+    return merge_station_segments(segments, validate_interfaces=validate_interfaces)
 
 
 def build_station_graph_from_directory(
     data_dir: str | Path,
     parent_station_code: str,
+    *,
+    include_transfer_trunk: bool = True,
 ) -> nx.DiGraph:
     """
-    data_dir에서 parent_station_code에 해당하는 모든 세그먼트 파일을 찾아
+    data_dir에서 parent_station_code에 해당하는 세그먼트 파일을 찾아
     자동으로 병합한 그래프를 만든다.
 
     환승역/비환승역 여부를 호출하는 쪽에서 알 필요가 없다:
     해당 역에 파일이 하나뿐이면 그 파일만 사용하고,
     여러 개(노선별 + 환승간선)이면 모두 병합한다.
+
+    include_transfer_trunk(기본 True): 환승간선(TRANSFER_TRUNK) 세그먼트까지
+    포함해 병합할지 여부.
+        - True: 환승간선 파일까지 함께 병합해 노선 간 환승 경로를 탐색할 수 있는
+          그래프를 만든다(환승간선 파일이 없으면 그냥 노선 파일들만 병합된다).
+        - False: 환승간선 파일은 제외하고 노선별 파일만 interfaces 검증 없이
+          병합한다. 이 경우 두 노선은 하나의 그래프 안에 함께 존재하지만
+          서로 연결되어 있지는 않다(환승 경로 탐색 불가).
     """
 
-    paths = find_station_segment_files(data_dir, parent_station_code)
+    paths = find_station_segment_files(
+        data_dir,
+        parent_station_code,
+        include_transfer_trunk=include_transfer_trunk,
+    )
 
     if not paths:
         raise GraphMergeError(
             f"'{parent_station_code}'에 해당하는 그래프 파일을 찾지 못했습니다: {data_dir}"
         )
 
-    return build_station_graph(paths)
+    return build_station_graph(paths, validate_interfaces=include_transfer_trunk)

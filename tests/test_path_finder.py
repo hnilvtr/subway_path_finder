@@ -78,6 +78,32 @@ def test_blocked_elevator_forces_no_path_to_that_platform():
     assert result["status"] == "PATH_NOT_FOUND"
 
 
+def test_find_station_internal_route_without_transfer_trunk_cannot_cross_lines():
+    result = find_station_internal_route(
+        data_dir=DATA_DIR,
+        parent_station_code="MOR",
+        start_node="MOR_L8_CONCOURSE_B1",
+        end_node="MOR_SB_PLATFORM_YATAP",
+        include_transfer_trunk=False,
+    )
+
+    # 환승간선 파일을 제외하면 두 노선을 이어줄 방법이 없으므로 경로가 없어야 한다.
+    assert result["status"] == "PATH_NOT_FOUND"
+
+
+def test_find_station_internal_route_without_transfer_trunk_still_works_within_one_line():
+    result = find_station_internal_route(
+        data_dir=DATA_DIR,
+        parent_station_code="MOR",
+        start_node="MOR_L8_EXIT_11",
+        end_node="MOR_L8_PLATFORM_SUJIN",
+        include_transfer_trunk=False,
+    )
+
+    # 같은 노선 내부 경로는 환승간선 파일과 무관하게 그대로 동작해야 한다.
+    assert result["status"] == "SUCCESS"
+
+
 def test_elevator_block_on_one_line_does_not_affect_the_other_line():
     result = find_station_internal_route(
         data_dir=DATA_DIR,
