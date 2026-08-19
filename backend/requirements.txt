@@ -1,0 +1,20 @@
+# 경로탐색/실시간 조회 (기존 flutter-backend-integration 브랜치)
+fastapi>=0.110.0
+uvicorn[standard]>=0.28.0
+httpx>=0.27.0
+requests>=2.31.0
+python-dotenv>=1.0.1
+networkx>=3.2
+pydantic>=2.6.4
+
+# 사진 제보 + AI 검증, DB 연결 (photo-report-with-ai 브랜치에서 이식)
+pydantic-settings>=2.2.1
+sqlalchemy>=2.0.28
+aiomysql>=0.2.0
+pymysql>=1.1.0
+cryptography>=42.0.5
+python-multipart>=0.0.9
+google-genai>=2.17.0
+
+# 테스트
+pytest>=8.0.0
