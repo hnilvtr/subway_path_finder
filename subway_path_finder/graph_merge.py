@@ -255,6 +255,26 @@ def _merge_edges(segments: list[StationSegment], graph: nx.DiGraph) -> None:
             edge_owner[key] = segment
 
 
+def _as_id_list(value: object) -> list[str]:
+    """
+    interface의 node_id/connects_to_node/connects_to_file 값을 리스트로
+    정규화한다. 단일 문자열이면 원소 하나짜리 리스트로, 이미 리스트/튜플이면
+    그대로(빈 값 제외) 사용한다. 한 경계 노드가 여러 노드와 연결되는
+    다자 환승역(3개 이상 노선이 만나는 역 등)을 표현할 수 있도록 하기 위함이다.
+    """
+
+    if value is None:
+        return []
+
+    if isinstance(value, str):
+        return [value]
+
+    if isinstance(value, (list, tuple)):
+        return [item for item in value if item]
+
+    raise GraphMergeError(f"interface 필드 값의 타입을 처리할 수 없습니다: {value!r}")
+
+
 def _validate_interfaces(
     segments: list[StationSegment],
     graph: nx.DiGraph,
@@ -263,14 +283,15 @@ def _validate_interfaces(
 ) -> None:
     for segment in segments:
         for interface in segment.interfaces:
-            node_id = interface.get("node_id")
-            connects_to_node = interface.get("connects_to_node")
+            node_ids = _as_id_list(interface.get("node_id"))
+            connects_to_nodes = _as_id_list(interface.get("connects_to_node"))
 
-            if node_id not in graph:
-                raise GraphMergeError(
-                    f"{segment.path} 의 interface 노드 '{node_id}'가 "
-                    "병합된 그래프에 없습니다."
-                )
+            for node_id in node_ids:
+                if node_id not in graph:
+                    raise GraphMergeError(
+                        f"{segment.path} 의 interface 노드 '{node_id}'가 "
+                        "병합된 그래프에 없습니다."
+                    )
 
             if not validate_connects_to_node:
                 # 환승간선 세그먼트를 의도적으로 제외한 병합에서는
@@ -278,13 +299,19 @@ def _validate_interfaces(
                 # 없는 것이 정상이므로 이 검사를 건너뛴다.
                 continue
 
-            if connects_to_node and connects_to_node not in graph:
-                connects_to_file = interface.get("connects_to_file", "알 수 없는 파일")
-                raise GraphMergeError(
-                    f"{segment.path} 의 interface가 참조하는 노드 "
-                    f"'{connects_to_node}'가 병합 대상에 포함되지 않았습니다. "
-                    f"'{connects_to_file}' 파일이 함께 전달되었는지 확인하세요."
-                )
+            for connects_to_node in connects_to_nodes:
+                if connects_to_node not in graph:
+                    connects_to_files = _as_id_list(interface.get("connects_to_file"))
+                    connects_to_file = (
+                        ", ".join(connects_to_files)
+                        if connects_to_files
+                        else "알 수 없는 파일"
+                    )
+                    raise GraphMergeError(
+                        f"{segment.path} 의 interface가 참조하는 노드 "
+                        f"'{connects_to_node}'가 병합 대상에 포함되지 않았습니다. "
+                        f"'{connects_to_file}' 파일이 함께 전달되었는지 확인하세요."
+                    )
 
 
 def _segments_include_transfer_trunk(segments: list[StationSegment]) -> bool:

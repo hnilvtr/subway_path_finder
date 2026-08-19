@@ -190,6 +190,99 @@ def test_shared_boundary_node_merge_order_independent():
     assert set(graph_forward.edges) == set(graph_reversed.edges)
 
 
+def _multi_transfer_segments(*, second_passage_id="MULTI_PASSAGE_2"):
+    trunk = StationSegment(
+        path=Path("multi_transfer_trunk.json"),
+        data={
+            "station_code": "MULTI_TRUNK",
+            "parent_station_code": "MULTI",
+            "line": "TRANSFER_TRUNK",
+            "segment": "TRANSFER_TRUNK",
+            "nodes": [
+                {"id": "MULTI_PASSAGE_1", "name": "환승통로1", "floor": "B1", "type": "TRANSFER_PASSAGE"},
+                {"id": "MULTI_PASSAGE_2", "name": "환승통로2", "floor": "B1", "type": "TRANSFER_PASSAGE"},
+            ],
+            "edges": [],
+        },
+    )
+    line = StationSegment(
+        path=Path("multi_line_x.json"),
+        data={
+            "station_code": "MULTI_X",
+            "parent_station_code": "MULTI",
+            "line": "LINE_X",
+            "segment": "LINE_X",
+            "interfaces": [
+                {
+                    "node_id": "MULTI_CONCOURSE",
+                    "connects_to_file": ["multi_transfer_trunk.json"],
+                    # 하나의 경계 노드가 여러 환승통로 노드와 연결되는 다자 환승역을
+                    # 표현하기 위해 connects_to_node를 리스트로 지정한다.
+                    "connects_to_node": ["MULTI_PASSAGE_1", second_passage_id],
+                }
+            ],
+            "nodes": [
+                {"id": "MULTI_CONCOURSE", "name": "대합실", "floor": "B1", "type": "CONCOURSE"},
+            ],
+            "edges": [
+                {
+                    "id": "MULTI_WALK_CONCOURSE_PASSAGE1",
+                    "source": "MULTI_CONCOURSE",
+                    "target": "MULTI_PASSAGE_1",
+                    "mode": "WALK",
+                    "confidence": "CONFIRMED",
+                },
+            ],
+        },
+    )
+    return trunk, line
+
+
+def test_validate_interfaces_supports_list_valued_connects_to_node():
+    trunk, line = _multi_transfer_segments()
+
+    graph = merge_station_segments([trunk, line])
+
+    assert "MULTI_PASSAGE_1" in graph
+    assert "MULTI_PASSAGE_2" in graph
+
+
+def test_validate_interfaces_raises_when_one_item_in_the_list_is_missing():
+    trunk, line = _multi_transfer_segments(second_passage_id="MULTI_PASSAGE_MISSING")
+
+    with pytest.raises(GraphMergeError):
+        merge_station_segments([trunk, line])
+
+
+def test_validate_interfaces_supports_list_valued_node_id():
+    line = StationSegment(
+        path=Path("multi_line_y.json"),
+        data={
+            "station_code": "MULTI_Y",
+            "parent_station_code": "MULTI",
+            "line": "LINE_Y",
+            "segment": "LINE_Y",
+            "interfaces": [
+                {
+                    # 한 interface 항목이 여러 로컬 경계 노드를 함께 가리키는 경우도
+                    # 지원해야 한다.
+                    "node_id": ["MULTI_Y_CONCOURSE_A", "MULTI_Y_CONCOURSE_B"],
+                }
+            ],
+            "nodes": [
+                {"id": "MULTI_Y_CONCOURSE_A", "name": "대합실 A", "floor": "B1", "type": "CONCOURSE"},
+                {"id": "MULTI_Y_CONCOURSE_B", "name": "대합실 B", "floor": "B1", "type": "CONCOURSE"},
+            ],
+            "edges": [],
+        },
+    )
+
+    graph = merge_station_segments([line])
+
+    assert "MULTI_Y_CONCOURSE_A" in graph
+    assert "MULTI_Y_CONCOURSE_B" in graph
+
+
 def test_duplicate_node_id_with_conflicting_floor_raises():
     a_path = SHARED_BOUNDARY_DIR / "shared_line_a_graph.json"
     b_path = SHARED_BOUNDARY_DIR / "shared_line_b_graph.json"
