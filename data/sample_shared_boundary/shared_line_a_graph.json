@@ -1,0 +1,51 @@
+{
+  "station_code": "SHARED_A",
+  "station_name": "샘플 공유대합실역 (A호선, 환승간선 파일 없음)",
+  "line": "LINE_A",
+  "parent_station_code": "SHARED",
+  "segment": "LINE_A",
+  "nodes": [
+    {
+      "id": "SHARED_A_PLATFORM",
+      "name": "A호선 승강장",
+      "floor": "B2",
+      "type": "PLATFORM",
+      "lat": null,
+      "lng": null
+    },
+    {
+      "id": "SHARED_CONCOURSE_B1",
+      "name": "공용 대합실",
+      "floor": "B1",
+      "type": "CONCOURSE",
+      "lat": null,
+      "lng": null
+    }
+  ],
+  "edges": [
+    {
+      "id": "SHARED_A_WALK_PLATFORM_CONCOURSE",
+      "source": "SHARED_A_PLATFORM",
+      "target": "SHARED_CONCOURSE_B1",
+      "mode": "WALK",
+      "facility_id": null,
+      "instruction": "A호선 승강장에서 공용 대합실로 이동",
+      "confidence": "CONFIRMED",
+      "provenance_source": "STATION_ACCESS_MAP"
+    },
+    {
+      "id": "SHARED_A_WALK_CONCOURSE_PLATFORM",
+      "source": "SHARED_CONCOURSE_B1",
+      "target": "SHARED_A_PLATFORM",
+      "mode": "WALK",
+      "facility_id": null,
+      "instruction": "공용 대합실에서 A호선 승강장으로 이동",
+      "confidence": "CONFIRMED",
+      "provenance_source": "STATION_ACCESS_MAP"
+    }
+  ],
+  "notes": [
+    "이 역은 별도의 환승간선(TRANSFER_TRUNK) 파일이 없다.",
+    "SHARED_CONCOURSE_B1 노드를 shared_line_b_graph.json과 external 표시 없이 동일한 id로 공유해서, 그 노드를 통해 두 노선이 자동으로 이어진다."
+  ]
+}

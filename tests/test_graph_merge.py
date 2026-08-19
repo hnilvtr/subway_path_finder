@@ -1,16 +1,21 @@
+import json
 from pathlib import Path
 
 import pytest
 
 from subway_path_finder.graph_merge import (
     GraphMergeError,
+    StationSegment,
     build_station_graph,
     build_station_graph_from_directory,
     find_station_segment_files,
+    load_segment,
+    merge_station_segments,
 )
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 MORAN_DIR = DATA_DIR / "moran"
+SHARED_BOUNDARY_DIR = DATA_DIR / "sample_shared_boundary"
 
 
 def test_find_station_segment_files_transfer_station_returns_all_three_files():
@@ -73,14 +78,29 @@ def test_merge_order_independent():
     assert set(graph_forward.edges) == set(graph_reversed.edges)
 
 
-def test_merge_raises_when_transfer_trunk_file_is_missing():
+def test_merge_without_transfer_trunk_file_succeeds_without_any_flag():
     line8_path = MORAN_DIR / "moran_line8_graph.json"
     suinbundang_path = MORAN_DIR / "moran_suinbundang_graph.json"
 
-    # 환승간선 파일 없이 노선 파일만 넘기면, interface가 참조하는
-    # 환승통로 노드가 없으므로 기본(validate_interfaces=True)으로는 병합이 실패해야 한다.
+    # 환승간선 파일 없이 노선 파일만 넘겨도, 환승간선 세그먼트가 없다는 것을
+    # 자동으로 인식해 interfaces 검증을 건너뛰므로 True/False를 직접
+    # 지정하지 않아도 병합이 성공해야 한다.
+    graph = build_station_graph([line8_path, suinbundang_path])
+
+    assert "MOR_L8_CONCOURSE_B1" in graph
+    assert "MOR_SB_CONCOURSE_B1" in graph
+
+
+def test_merge_can_force_strict_interface_validation_even_without_trunk():
+    line8_path = MORAN_DIR / "moran_line8_graph.json"
+    suinbundang_path = MORAN_DIR / "moran_suinbundang_graph.json"
+
+    # 자동 판단을 덮어써서 명시적으로 엄격한 검증을 강제할 수도 있다.
     with pytest.raises(GraphMergeError):
-        build_station_graph([line8_path, suinbundang_path])
+        build_station_graph(
+            [line8_path, suinbundang_path],
+            validate_interfaces=True,
+        )
 
 
 def test_merge_raises_for_unknown_parent_station_code():
@@ -125,7 +145,7 @@ def test_build_station_graph_without_transfer_trunk_file_does_not_need_validate_
     line8_path = MORAN_DIR / "moran_line8_graph.json"
     suinbundang_path = MORAN_DIR / "moran_suinbundang_graph.json"
 
-    # validate_interfaces=False를 명시하면 환승간선 파일이 없어도 병합이 성공해야 한다.
+    # validate_interfaces=False를 명시해도(기본 자동 판단과 동일하게) 병합이 성공한다.
     graph = build_station_graph(
         [line8_path, suinbundang_path],
         validate_interfaces=False,
@@ -133,3 +153,57 @@ def test_build_station_graph_without_transfer_trunk_file_does_not_need_validate_
 
     assert "MOR_L8_CONCOURSE_B1" in graph
     assert "MOR_SB_CONCOURSE_B1" in graph
+
+
+def test_shared_boundary_node_without_transfer_trunk_connects_both_lines():
+    """
+    환승간선 파일이 아예 없는 역: 두 노선 파일이 같은 경계 노드 id
+    (SHARED_CONCOURSE_B1)를 external 표시 없이 각자 정의하고 있다.
+
+    include_transfer_trunk/validate_interfaces를 아무것도 지정하지 않아도
+    자동으로 두 정의가 하나의 노드로 합쳐져 두 노선이 이어져야 한다.
+    """
+
+    graph = build_station_graph_from_directory(DATA_DIR, "SHARED")
+
+    assert "SHARED_A_PLATFORM" in graph
+    assert "SHARED_B_PLATFORM" in graph
+
+    # 공유 노드가 하나로 합쳐져 두 노선 모두에서 접근 가능해야 한다.
+    assert graph.has_edge("SHARED_A_PLATFORM", "SHARED_CONCOURSE_B1")
+    assert graph.has_edge("SHARED_CONCOURSE_B1", "SHARED_B_PLATFORM")
+
+    # 병합된 노드는 두 파일 모두를 출처로 기록해야 한다.
+    source_files = graph.nodes["SHARED_CONCOURSE_B1"]["source_files"]
+    assert len(source_files) == 2
+    assert any("shared_line_a_graph.json" in path for path in source_files)
+    assert any("shared_line_b_graph.json" in path for path in source_files)
+
+
+def test_shared_boundary_node_merge_order_independent():
+    paths = find_station_segment_files(DATA_DIR, "SHARED")
+
+    graph_forward = build_station_graph(paths)
+    graph_reversed = build_station_graph(list(reversed(paths)))
+
+    assert set(graph_forward.nodes) == set(graph_reversed.nodes)
+    assert set(graph_forward.edges) == set(graph_reversed.edges)
+
+
+def test_duplicate_node_id_with_conflicting_floor_raises():
+    a_path = SHARED_BOUNDARY_DIR / "shared_line_a_graph.json"
+    b_path = SHARED_BOUNDARY_DIR / "shared_line_b_graph.json"
+
+    a_segment = load_segment(a_path)
+    conflicting_data = json.loads(json.dumps(a_segment.data))
+    # 공유 노드의 층 정보를 일부러 다르게 바꿔, 우연히 id만 겹친
+    # 서로 다른 노드로 취급되어 병합이 거부되는지 확인한다.
+    for node in conflicting_data["nodes"]:
+        if node["id"] == "SHARED_CONCOURSE_B1":
+            node["floor"] = "B2"
+
+    conflicting_segment = StationSegment(path=a_path, data=conflicting_data)
+    b_segment = load_segment(b_path)
+
+    with pytest.raises(GraphMergeError):
+        merge_station_segments([conflicting_segment, b_segment])

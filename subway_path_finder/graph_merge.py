@@ -4,7 +4,7 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Optional
 
 import networkx as nx
 
@@ -109,8 +109,65 @@ def find_station_segment_files(
     return matches
 
 
+# 같은 노드 id가 여러 파일에 non-external로 정의되어 있을 때, 이 필드들은
+# 반드시 일치해야 "물리적으로 같은 노드"로 보고 하나로 합칠 수 있다.
+# (예: 층이나 종류가 다르면 우연히 id만 겹친 별개의 노드일 가능성이 높다)
+_NODE_IDENTITY_FIELDS = ("type", "floor")
+
+
+def _merge_duplicate_node_definitions(
+    node_id: str,
+    defs: list[tuple[StationSegment, dict]],
+) -> dict:
+    """
+    같은 노드 id가 여러(환승 대상) 세그먼트 파일에 각각 non-external로
+    정의되어 있는 경우를 처리한다.
+
+    트렁크(환승간선) 파일 없이 두 노선 파일이 같은 물리적 경계 노드
+    (예: 두 노선이 함께 쓰는 대합실)를 서로 external 표시 없이 동일한 id로
+    각자 정의하는 경우가 있을 수 있다. 이때는 에러를 내는 대신 하나의
+    노드로 합쳐서, 그 노드에 연결된 두 노선의 edge가 자연스럽게
+    이어지도록 한다.
+
+    파일 경로 기준으로 정렬해 병합 순서와 무관하게 항상 같은 결과를 낸다.
+    속성이 겹치는 필드는 정렬상 가장 앞선 파일의 값을 사용한다.
+    단, type/floor처럼 노드의 정체성을 규정하는 필드가 서로 다르면
+    같은 노드로 볼 수 없으므로 충돌로 간주해 에러를 낸다.
+    """
+
+    sorted_defs = sorted(defs, key=lambda item: str(item[0].path))
+    base_segment, base_node = sorted_defs[0]
+
+    for other_segment, other_node in sorted_defs[1:]:
+        for field in _NODE_IDENTITY_FIELDS:
+            base_value = base_node.get(field)
+            other_value = other_node.get(field)
+
+            if base_value != other_value:
+                raise GraphMergeError(
+                    f"노드 id '{node_id}'가 서로 다른 파일에서 서로 다른 "
+                    f"'{field}' 값으로 정의되어 같은 노드로 병합할 수 없습니다: "
+                    f"{base_segment.path.name}={base_value!r} vs "
+                    f"{other_segment.path.name}={other_value!r}"
+                )
+
+    merged_attrs: dict = {}
+
+    for segment, node in sorted_defs:
+        for key, value in node.items():
+            if key in ("id", "external", "defined_in"):
+                continue
+
+            if key not in merged_attrs:
+                merged_attrs[key] = value
+
+    merged_attrs["source_files"] = [str(segment.path) for segment, _ in sorted_defs]
+
+    return merged_attrs
+
+
 def _merge_nodes(segments: list[StationSegment], graph: nx.DiGraph) -> None:
-    internal_defs: dict[str, tuple[StationSegment, dict]] = {}
+    internal_defs: dict[str, list[tuple[StationSegment, dict]]] = defaultdict(list)
     external_refs: dict[str, list[tuple[StationSegment, dict]]] = defaultdict(list)
 
     for segment in segments:
@@ -119,16 +176,8 @@ def _merge_nodes(segments: list[StationSegment], graph: nx.DiGraph) -> None:
 
             if node.get("external"):
                 external_refs[node_id].append((segment, node))
-                continue
-
-            if node_id in internal_defs:
-                prev_segment, _ = internal_defs[node_id]
-                raise GraphMergeError(
-                    f"노드 id '{node_id}'가 서로 다른 파일에서 중복 정의되었습니다: "
-                    f"{prev_segment.path} / {segment.path}"
-                )
-
-            internal_defs[node_id] = (segment, node)
+            else:
+                internal_defs[node_id].append((segment, node))
 
     # external=true 노드는 다른 세그먼트 파일에 정의된 노드를 그대로 참조하는
     # 경계 노드다. 그 원본 정의(internal 정의)가 병합 대상에 포함되어 있지 않으면
@@ -151,13 +200,18 @@ def _merge_nodes(segments: list[StationSegment], graph: nx.DiGraph) -> None:
             "함께 전달해야 합니다: " + "; ".join(details)
         )
 
-    for node_id, (segment, node) in internal_defs.items():
-        attrs = {
-            key: value
-            for key, value in node.items()
-            if key not in ("id", "external", "defined_in")
-        }
-        attrs["source_file"] = str(segment.path)
+    for node_id, defs in internal_defs.items():
+        if len(defs) == 1:
+            segment, node = defs[0]
+            attrs = {
+                key: value
+                for key, value in node.items()
+                if key not in ("id", "external", "defined_in")
+            }
+            attrs["source_files"] = [str(segment.path)]
+        else:
+            attrs = _merge_duplicate_node_definitions(node_id, defs)
+
         graph.add_node(node_id, **attrs)
 
 
@@ -233,23 +287,37 @@ def _validate_interfaces(
                 )
 
 
+def _segments_include_transfer_trunk(segments: list[StationSegment]) -> bool:
+    return any(_is_transfer_trunk_segment(segment.data) for segment in segments)
+
+
 def merge_station_segments(
     segments: list[StationSegment],
     *,
-    validate_interfaces: bool = True,
+    validate_interfaces: Optional[bool] = None,
 ) -> nx.DiGraph:
     """
     같은 역(parent_station_code)에 속한 세그먼트들을 하나의 nx.DiGraph로 병합한다.
 
-    - 환승역 + 환승간선 포함: 노선별 세그먼트 + 환승간선 세그먼트를 모두 넘기면
-      경계 노드(external=true)를 기준으로 하나의 그래프로 합쳐져
-      노선 간 환승 경로까지 탐색할 수 있다.
-    - 환승역 + 환승간선 미포함: 노선별 세그먼트만 넘기면 각 노선의 노드/edge를
-      하나의 그래프에 모으기만 하고, 두 노선을 잇는 환승 경로는 만들어지지 않는다
-      (환승간선 파일이 없으므로 물리적으로 연결할 방법이 없다).
-      이때 노선 파일의 interfaces가 가리키는 환승간선 쪽 노드는 그래프에
-      없는 것이 정상이므로 validate_interfaces=False로 호출해 그 검증을 끈다.
+    전달된 세그먼트만으로 자동으로 두 가지 상황을 모두 처리한다(호출하는
+    쪽에서 환승간선 포함 여부를 True/False로 미리 지정할 필요가 없다):
+
+    - 환승간선(TRANSFER_TRUNK) 세그먼트가 포함된 경우: 노선별 세그먼트의
+      external=true 경계 노드가 환승간선 세그먼트에 정의된 원본 노드로
+      대체되어 이어진다.
+    - 환승간선 세그먼트가 없는 경우: 두 노선 세그먼트가 같은 경계 노드 id를
+      각자 external 표시 없이 동일하게 정의하고 있다면, 그 노드들을 하나로
+      합쳐서 두 노선이 그 노드를 통해 이어지도록 한다(같은 id인데
+      type/floor가 다르면 서로 다른 노드로 보고 에러를 낸다).
+    - 위 두 연결 수단이 모두 없으면 각 노선의 노드/edge가 한 그래프 안에
+      함께 담기기만 하고 서로 이어지지는 않는다.
     - 비환승역: 세그먼트가 하나뿐이므로 사실상 원본 그래프를 그대로 반환한다.
+
+    validate_interfaces가 None(기본값)이면, 전달된 세그먼트 중 환승간선
+    세그먼트가 있는지를 보고 자동으로 정한다: 환승간선이 있으면 엄격하게
+    검증하고(누락된 연결을 바로 알 수 있도록), 환승간선이 없으면 노선
+    파일의 interfaces가 가리키는 상대(환승간선) 노드가 없어도 에러를 내지
+    않는다. 필요하면 True/False로 직접 지정해 이 자동 판단을 덮어쓸 수 있다.
 
     세그먼트 목록의 순서와 무관하게 동일한 결과를 만든다.
     """
@@ -264,6 +332,9 @@ def merge_station_segments(
             "서로 다른 parent_station_code를 가진 세그먼트는 함께 병합할 수 없습니다: "
             f"{sorted(parent_codes)}"
         )
+
+    if validate_interfaces is None:
+        validate_interfaces = _segments_include_transfer_trunk(segments)
 
     graph = nx.DiGraph()
     graph.graph["parent_station_code"] = next(iter(parent_codes))
@@ -291,15 +362,16 @@ def merge_station_segments(
 def build_station_graph(
     paths: Iterable[str | Path],
     *,
-    validate_interfaces: bool = True,
+    validate_interfaces: Optional[bool] = None,
 ) -> nx.DiGraph:
     """
     역 그래프 json 파일 경로들을 받아 병합된 하나의 그래프를 만든다.
 
-    환승역이고 환승 경로까지 필요하면 노선별 파일 + 환승간선 파일 경로를 모두 전달하고,
-    환승간선 없이 노선별 파일만 병합하려면 validate_interfaces=False와 함께
-    노선별 파일 경로만 전달하면 된다.
-    비환승역이면 해당 역의 단일 파일 경로만 전달하면 된다.
+    환승역이면 노선별 파일 + (있다면) 환승간선 파일 경로를 모두 전달하면 되고,
+    환승간선 파일이 없는 역이면 노선별 파일 경로만 전달하면 된다 — 어느 쪽인지
+    직접 지정하지 않아도 자동으로 처리된다(자세한 내용은
+    merge_station_segments 참고). 비환승역이면 해당 역의 단일 파일 경로만
+    전달하면 된다.
     """
 
     segments = load_segments(paths)
@@ -311,22 +383,26 @@ def build_station_graph_from_directory(
     parent_station_code: str,
     *,
     include_transfer_trunk: bool = True,
+    validate_interfaces: Optional[bool] = None,
 ) -> nx.DiGraph:
     """
     data_dir에서 parent_station_code에 해당하는 세그먼트 파일을 찾아
     자동으로 병합한 그래프를 만든다.
 
-    환승역/비환승역 여부를 호출하는 쪽에서 알 필요가 없다:
-    해당 역에 파일이 하나뿐이면 그 파일만 사용하고,
-    여러 개(노선별 + 환승간선)이면 모두 병합한다.
+    보통은 아무 옵션도 넘기지 않고 호출하면 된다:
+    환승간선(TRANSFER_TRUNK) 파일이 있는 역은 그 파일까지 함께 병합해
+    노선 간 환승 경로를 탐색할 수 있는 그래프를 만들고, 환승간선 파일이
+    없는 역은 노선별 파일만 병합한다(경계 노드를 같은 id로 공유하고
+    있다면 그 노드를 통해 자동으로 이어진다). 비환승역은 파일이 하나뿐이므로
+    그 파일만 사용한다. 즉 True/False를 미리 정할 필요 없이 이 함수 하나로
+    환승역/비환승역, 환승간선 있음/없음을 모두 동일하게 처리한다.
 
-    include_transfer_trunk(기본 True): 환승간선(TRANSFER_TRUNK) 세그먼트까지
-    포함해 병합할지 여부.
-        - True: 환승간선 파일까지 함께 병합해 노선 간 환승 경로를 탐색할 수 있는
-          그래프를 만든다(환승간선 파일이 없으면 그냥 노선 파일들만 병합된다).
-        - False: 환승간선 파일은 제외하고 노선별 파일만 interfaces 검증 없이
-          병합한다. 이 경우 두 노선은 하나의 그래프 안에 함께 존재하지만
-          서로 연결되어 있지는 않다(환승 경로 탐색 불가).
+    include_transfer_trunk=False를 명시하면 환승간선 파일이 실제로 있어도
+    찾아오지 않고 노선별 파일만 병합한다(디버깅 등으로 환승간선을 의도적으로
+    빼고 싶을 때 사용).
+
+    validate_interfaces는 기본적으로 merge_station_segments와 동일하게
+    자동으로 정해지며, 필요하면 직접 True/False로 덮어쓸 수 있다.
     """
 
     paths = find_station_segment_files(
@@ -340,4 +416,4 @@ def build_station_graph_from_directory(
             f"'{parent_station_code}'에 해당하는 그래프 파일을 찾지 못했습니다: {data_dir}"
         )
 
-    return build_station_graph(paths, validate_interfaces=include_transfer_trunk)
+    return build_station_graph(paths, validate_interfaces=validate_interfaces)

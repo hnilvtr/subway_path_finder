@@ -20,14 +20,17 @@ def find_station_internal_route(
     역(parent_station_code) 단위로 필요한 세그먼트 json을 모두 찾아 병합한 뒤
     경로를 탐색하는 end-to-end 진입점.
 
-    환승역(노선별 파일 + 환승간선 파일이 여러 개)과 비환승역(단일 파일) 모두
-    동일하게 동작한다:
+    환승역(노선별 파일 + 환승간선 파일이 여러 개), 환승간선 파일이 없는
+    환승역(노선별 파일만 있고 경계 노드를 id로 공유), 비환승역(단일 파일)
+    모두 동일하게 동작한다 — include_transfer_trunk를 직접 정할 필요 없이
+    기본 호출만으로 자동으로 처리된다:
         1. data_dir에서 parent_station_code가 일치하는 세그먼트 파일을 찾는다.
-        2. 하나의 그래프로 병합한다.
+        2. 하나의 그래프로 병합한다(환승간선 유무나 경계 노드 공유 여부에
+           따라 자동으로 노선 간 연결 여부가 결정된다).
         3. 병합된 그래프에서 start_node -> end_node 경로를 탐색한다.
 
-    include_transfer_trunk=False로 호출하면 환승간선 파일 없이 노선별 파일만
-    병합한다(두 노선 사이의 환승 경로는 탐색할 수 없다).
+    include_transfer_trunk=False를 명시하면 환승간선 파일이 실제로 있어도
+    제외하고 노선별 파일만 병합한다(디버깅 등으로 의도적으로 뺄 때만 사용).
     """
 
     graph = build_station_graph_from_directory(

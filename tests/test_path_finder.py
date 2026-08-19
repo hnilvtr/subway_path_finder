@@ -104,6 +104,27 @@ def test_find_station_internal_route_without_transfer_trunk_still_works_within_o
     assert result["status"] == "SUCCESS"
 
 
+def test_find_station_internal_route_across_shared_boundary_node_without_trunk_file():
+    """
+    환승간선 파일이 없는 역: SHARED_CONCOURSE_B1을 두 노선 파일이 함께
+    정의하고 있어, 아무 옵션 없이 호출해도 자동으로 두 노선이 이어져야 한다.
+    """
+
+    result = find_station_internal_route(
+        data_dir=DATA_DIR,
+        parent_station_code="SHARED",
+        start_node="SHARED_A_PLATFORM",
+        end_node="SHARED_B_PLATFORM",
+    )
+
+    assert result["status"] == "SUCCESS"
+    assert result["node_path"] == [
+        "SHARED_A_PLATFORM",
+        "SHARED_CONCOURSE_B1",
+        "SHARED_B_PLATFORM",
+    ]
+
+
 def test_elevator_block_on_one_line_does_not_affect_the_other_line():
     result = find_station_internal_route(
         data_dir=DATA_DIR,
